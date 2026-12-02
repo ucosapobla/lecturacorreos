@@ -1,0 +1,47 @@
+[
+  {
+    "reference": "09050050",
+    "name": "Churros Lazo",
+    "kgPerBox": 4,
+    "url": "https://ucosapobla.com/es/comprar-congelados-restaurante-hosteleria/332-churros-lazo.html",
+    "checkedOn": "2026-12-01",
+    "evidence": "Unidad Mínima de Venta: 1 caja de 4 kg",
+    "applicability": "Current website; historical packaging changes must be reviewed."
+  },
+  {
+    "reference": "09050200",
+    "name": "Churros Rellenos de Cacao",
+    "kgPerBox": 3,
+    "url": "https://ucosapobla.com/es/comprar-congelados-restaurante-hosteleria/333-churros-rellenos-de-cacao.html",
+    "checkedOn": "2026-12-01",
+    "evidence": "Unidad Mínima de Venta: 1 caja de 3 kg",
+    "applicability": "Current website; historical packaging changes must be reviewed."
+  },
+  {
+    "reference": "09012900",
+    "name": "Mazorca de Maíz Grande",
+    "kgPerBox": 5,
+    "url": "https://ucosapobla.com/es/inicio/170-mazorca-de-maiz-grande.html",
+    "checkedOn": "2026-12-01",
+    "evidence": "Unidad Mínima de Venta: 1 caja de 5 kg",
+    "applicability": "Current website; historical packaging changes must be reviewed."
+  },
+  {
+    "reference": "09012901",
+    "name": "Mazorca de Maíz Baby",
+    "kgPerBox": 10,
+    "url": "https://ucosapobla.com/es/inicio/376-mazorca-de-maiz-baby.html",
+    "checkedOn": "2026-12-01",
+    "evidence": "Unidad Mínima de Venta: 1 caja de 10 kg",
+    "applicability": "Current website; historical packaging changes must be reviewed."
+  },
+  {
+    "reference": "09012010",
+    "name": "Maíz Grano",
+    "kgPerBox": 10,
+    "url": "https://ucosapobla.com/es/inicio/184-maiz-grano.html",
+    "checkedOn": "2026-12-01",
+    "evidence": "Unidad Mínima de Venta: 1 caja de 10 kg",
+    "applicability": "Current website; historical packaging changes must be reviewed."
+  }
+]

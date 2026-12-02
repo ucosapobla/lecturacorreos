@@ -276,3 +276,88 @@ Referencias:
 - https://nodemailer.com/extras/mailparser
 - https://developers.openai.com/api/docs/guides/file-inputs
 - https://developers.openai.com/api/docs/guides/structured-outputs
+
+## Reglas comerciales confirmadas
+
+En la carpeta privada de datos, config/order-rules.json permite confirmar que determinados clientes hoteleros envian pedidos a UCO y operan en EUR. La regla solo coincide con documentos order que contengan el CIF de UCO y uno de los CIF de clientes configurados entre emisor y destinatario. No se aplica a facturas ni a otros proveedores. Rellena la moneda solo si esta ausente; una moneda explicita distinta exige revision.
+
+Cada regla requiere id, business_tax_ids, customer_tax_ids, currency, confirmedByUser: true y reason. confirmedAt registra la confirmacion. No incluyas claves API en ese archivo. Varias reglas coincidentes exigen revision.
+
+organize reaplica estas reglas a extracciones existentes sin llamadas API. Los JSON originales de extractions no se modifican; los JSON por cliente y state.json incluyen ruleAdjustments con valor original, nuevo valor y motivo. Las aprobaciones se vinculan a los datos efectivos tras aplicar reglas.
+
+## PDF bloqueados y observaciones
+
+Los errores locales de validacion de PDF se guardan como blocked_pdf y no se reintentan en cada lote. No se envian a OpenAI. organize migra los errores de validacion ya registrados; status separa blockedPdfs de los errores de API. remaining excluye los bloqueados, que se muestran por separado en blocked.
+
+Tras revisar el original y resolver el problema o ajustar un limite, usa npm run orders -- retry-pdf --id=SHA256 --reason="Motivo del reintento". Esto solo habilita el siguiente intento, sin llamar a la API. Si creas un PDF corregido distinto, importalo como archivo nuevo y conserva el original. No edites un PDF existente asociado a su SHA256.
+
+Las observaciones antiguas solo se consideran informativas cuando coinciden exactamente con frases conocidas; el texto desconocido y las dudas siguen exigiendo revision. Se conservan en la extraccion original y en informationalNotes del JSON organizado. La ausencia de moneda sigue bloqueando sin una regla confirmada; no se asigna EUR a nuevos clientes automaticamente.
+
+## Cruzar estadisticas de correos con clientes
+
+El proyecto estadistica-correos-clientes genera resultados privados que no estan en GitHub. Su resumen.json contiene ranking de direcciones y evolucion diaria, sin nombres de personas. Para cruzarlo con este proyecto:
+
+~~~powershell
+npm run orders -- enrich-customers --input="C:/ruta/resultados/analisis/resumen.json"
+~~~
+
+Funciona localmente, sin IMAP ni OpenAI. Guarda reports/clients/clientes-correos.html y communication.json en la carpeta privada de datos. Distingue correo confirmado en catalogo, candidato observado en PDF aceptado, ambiguo y sin asociar. No modifica customers.json ni asigna sector o razon social desde el dominio. Si un remitente esta asociado a varios clientes queda ambiguo. Confirmar candidatos requiere revisar y editar emails del catalogo; un conflicto con los PDF sigue siendo ambiguo. Reejecuta el comando tras extraer mas pedidos o editar el catalogo.
+
+Muestra correo, dominio, nombre de cliente ya documentado, cantidad de mensajes y primera/ultima fecha observada cuando existe serie diaria. Los mensajes no equivalen a pedidos ni ventas. Los intervalos del analisis de correo y los pedidos pueden ser distintos. No sumes por remitente como si fueran mensajes unicos. El origen se identifica por nombre de archivo, SHA256 y fecha de importacion. Los datos y nombres de clientes quedan fuera de GitHub.
+
+## Extraccion paralela y continua
+
+~~~powershell
+npm run orders -- extract --limit=20 --concurrency=3
+npm run orders -- extract --all --concurrency=3
+~~~
+
+--all procesa todos los PDF pendientes sin repetir comandos y anula expresamente el limite de documentos por ejecucion del .env. No se combina con --limit. Tiene coste de API para todos los PDF procesados. No reduce por si mismo el precio por documento. --concurrency permite de 1 a 5 solicitudes simultaneas (predeterminado EXTRACTION_CONCURRENCY=2). Si falta cuota disponible, reduce la concurrencia. El SDK mantiene sus reintentos limitados; tras un error final 401, 403, 404, 429 o 5xx, el programa deja de iniciar solicitudes y termina las que ya estan en curso.
+
+Muestra progreso por documento, conserva la cache y serializa las escrituras del estado. Los bloqueados se omiten. remaining cuenta todos los pendientes sin bloqueo, incluidos errores recuperables. Ctrl+C una vez solicita una parada ordenada: espera al resumen para conservar las llamadas en curso. Un cierre forzado puede dejar un bloqueo pendiente y alguna respuesta en vuelo sin guardar. Reejecutar retoma los PDF sin extraccion. El informe se actualiza despues mediante report.
+
+## Copias compatibles de PDF recuperados
+
+Algunos PDF cifrados se abren con contrasena vacia, pero pdf-lib los rechaza. Una revision local puede generar copias sin cifrado conservando el original. Solo se habilitan despues de verificar paginas, dimensiones, contenido y texto; los documentos con firma o contrasena requerida necesitan otra revision.
+
+Cada copia se registra en preparedPdf con ruta privada, SHA256 de copia y original, metodo y fecha. La extraccion verifica ambas huellas, utiliza la copia y conserva la identidad del original: no se importa como otro pedido. La cache registra inputPdfSha256 e inputPreparation para trazabilidad. No edites directamente los PDF registrados. La recuperacion local no llama a OpenAI; extraer sus datos posteriormente si utiliza la API.
+
+## Clasificar todos los PDF por cliente y establecimiento
+
+~~~powershell
+npm run orders -- classify-customers
+~~~
+
+Requiere que todos los PDF esten extraidos. Usa contacts/communication-source.json, creado con enrich-customers; no cambia el repositorio estadistica-correos-clientes ni realiza llamadas API. Crea una copia organizada en clientes-clasificados/FECHA-ID y actualiza clientes-clasificados/index.html. Cada ejecucion crea una instantanea nueva y conserva las anteriores.
+
+Los grupos se basan en CIF extraido; sin CIF, en nombre exacto normalizado. Dentro de cada grupo, sedes conserva por separado los nombres observados. Variantes del mismo hotel pueden aparecer separadas: no se fusionan por similitud ni se afirma que cada variante sea un establecimiento distinto. Los documentos quedan en pdfs y json; en los PDF recuperados se conserva tambien una copia de original en originales. Las rutas cortas facilitan su apertura en Windows.
+
+Los documentos de identidad incierta se apartan en _revision-identidad. Compras a proveedores y otros documentos quedan en _otros-documentos segun su clasificacion extraida. No se eliminan fuentes ni se cambian estados financieros. Los JSON incluyen procedencia y motivos de revision.
+
+El indice incluye buscador por nombre, CIF y correo; filtros de sector propuesto; volumen de documentos y estados; ranking de remitentes con candidatos, direcciones compartidas e internos UCO. El sector derivado de nombre o dominio es solo propuesto y no se incorpora al catalogo sin confirmar. El recuento documental puede incluir duplicados y documentos por revisar, marcados con su estado; no equivale a ventas. propuestas-clientes.json permite revisar el catalogo propuesto, excluyendo correos internos y compartidos de candidate_emails.
+
+## Revision local de observaciones
+
+Las notas informativas revisadas pueden registrarse en noteReviewHistory con texto exacto, motivo, evidencia y huella de todos los datos efectivos. No se modifica la extraccion original ni se inventan importes. La revision queda invalidada si cambian los datos. Solo resuelve esas observaciones; las comprobaciones de cantidades, fechas, identidad, coherencia de importes y duplicados siguen activas. Los JSON organizados guardan resolvedReviewNotes con la trazabilidad.
+
+## Moneda general de los pedidos
+
+La confirmacion global del usuario se guarda en config/order-rules.json de la carpeta privada de datos, bajo order_currency con currency: EUR, id, confirmedByUser, confirmedAt y reason. Completa solo currency ausente en documentos order, de cualquier cliente. No cambia cantidades, importes, sector, cliente ni sentido comercial. Una moneda explicita diferente se conserva y exige revision. Las facturas no entran en esta regla. ruleAdjustments conserva el valor original y la regla aplicada. organize/report reaplican la politica sin llamadas API.
+
+### Catálogo parcial y kilos por caja
+
+`npm run orders -- import-products --input="RUTA/catalogo.json"` importa la lista de reference, productName, format y price. Conserva los productos y alias existentes y guarda una copia previa del catálogo. Los precios quedan como referencia sin base identificada y no sustituyen los importes de los PDF.
+
+Las conversiones caja→kg proceden de las fichas revisadas en `resources/uco-packaging-verified.json`. En los productos importados se exige referencia y descripción exactas; las coincidencias solo por código se proponen en `reports/catalogo/revision.json`. PQ y paquete conservan su unidad. El formato del JSON por sí solo no confirma kg por caja ni el número de paquetes interiores. Reaplica con `npm run orders -- report`, sin llamadas a OpenAI. Las observaciones contradictorias siguen pendientes de revisión.
+
+Las correcciones de cantidad/unidad confirmadas por el usuario se conservan en lineCorrectionHistory del documento, ligadas al ID y a la huella exacta de sus datos. No alteran PDF ni extracción. Se aplican antes de recalcular informes y carpetas; las comprobaciones de fechas, identidad e importes siguen activas.
+
+Para obtener evidencia del catálogo público: `node scripts/catalogo-web.mjs`. Guarda las fichas y sus huellas en la carpeta privada de datos. El cruce conserva diferencias de nombre y formato, y exige descripción corroborada además de referencia numérica. Las discrepancias entre web y JSON no autorizan conversiones de envase. Las correcciones verificadas en PDF se registran como `verifiedFromSource`, separadas de las confirmaciones personales del usuario. Los historiales y revisiones con datos reales permanecen en la carpeta privada.
+
+## Relecturas verificadas y moneda de facturas
+
+Las revisiones completas se guardan en documentRevisionHistory, ligadas al documento y a la huella exacta de su entrada. Pueden recuperar filas omitidas o importes leídos incorrectamente, conservando la extracción original. Las comprobaciones de cantidades y sumas siguen activas. La verificación visual se registra por línea; no modifica la confianza original del modelo. Las anotaciones de embalaje solo se enlazan si se demuestra que no son productos independientes.
+
+La regla invoice_currency se configura aparte de order_currency, exige confirmación e identificación fiscal del emisor UCO y conserva monedas extranjeras explícitas como conflictos. Las solicitudes de devolución negativas verificadas se guardan aparte y se excluyen del informe de pedidos nuevos.
+
+Consultar docs/CONTINUAR.md para el estado de continuidad.

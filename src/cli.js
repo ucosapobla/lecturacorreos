@@ -1,9 +1,12 @@
+import { importProductCatalog } from "./product-catalog.js";
+import { classifyCustomerFolders } from "./customer-classification.js";
+import { importCommunication } from "./customer-enrichment.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { loadSettings, projectDir, fail, safeError } from "./config.js";
 import { initConfig, openStore, savePdf, within } from "./storage.js";
 import { downloadMail, ingestMessage } from "./mail.js";
-import { extractPending, organize, reviewDocument } from "./pipeline.js";
+import { extractPending, organize, reviewDocument, retryPdf } from "./pipeline.js";
 import { buildReport, writeReport } from "./report.js";
 import { runDemo } from "./demo.js";
 
@@ -18,7 +21,7 @@ function options(argv) {
     if (Object.hasOwn(flags, key)) throw fail("Opcion repetida: " + key);
     flags[key] = split < 0 ? (rest[i + 1] && !rest[i + 1].startsWith("--") ? rest[++i] : true) : part.slice(split + 1);
   }
-  const allowed = ["input", "limit", "basis", "from", "to", "id", "approve", "reject", "reason"];
+  const allowed = ["input", "limit", "concurrency", "all", "basis", "from", "to", "id", "approve", "reject", "reason"];
   for (const key of Object.keys(flags)) if (!allowed.includes(key)) throw fail("Opcion desconocida: --" + key);
   return { command, flags };
 }
@@ -31,7 +34,11 @@ async function main() {
       "check-mail   Comprueba acceso IMAP de solo lectura, sin descargar",
       "download     Descarga adjuntos PDF; sin llamadas a OpenAI",
       "import       --input=CARPETA  Importa PDF o .eml locales (no recursivo)",
-      "extract      [--limit=20] Extrae PDF pendientes con OpenAI",
+      "extract      [--limit=20 | --all] [--concurrency=3] Extrae PDF en paralelo",
+      "retry-pdf    --id=SHA256 --reason=EXPLICACION Habilita un PDF bloqueado",
+      "classify-customers Organiza PDF por cliente y prepara clasificacion desde correos",
+      "enrich-customers --input=RESUMEN_JSON Cruza remitentes con clientes, sin API",
+      "import-products --input=CATALOGO_JSON Importa referencias y equivalencias verificadas",
       "organize     Reaplica catalogos y revisiones, sin llamar a la API",
       "report       [--basis=order|invoice] [--from=YYYY-MM-DD] [--to=YYYY-MM-DD]",
       "run          Descarga, extrae hasta el limite y genera informe",
@@ -41,7 +48,7 @@ async function main() {
       "Configurar .env. Nunca pegar contrasenas o API keys en comandos.",
     ].join("\n")); return;
   }
-  const commands = ["init", "check-mail", "download", "import", "extract", "organize", "report", "run", "status", "review", "demo"];
+  const commands = ["init", "check-mail", "download", "import", "extract", "organize", "report", "run", "status", "review", "demo", "retry-pdf", "enrich-customers", "classify-customers", "import-products"];
   if (!commands.includes(command)) throw fail("Comando desconocido.");
   const settings = loadSettings();
   if (command === "demo") settings.dataDir = path.join(projectDir, "data-demo");
@@ -60,16 +67,40 @@ async function main() {
         result.report = await writeReport(store, buildReport(await organize(store, settings), { basis: settings.basis }));
       }
     }
-    if (command === "extract") result = await extractPending(store, settings, { ...(flags.limit ? { limit: Number(flags.limit) } : {}) });
+    if (command === "extract") {
+      if (flags.all !== undefined && flags.all !== true) throw fail("--all es una opcion sin valor.");
+      if (flags.all && flags.limit !== undefined) throw fail("Usa --all o --limit, no ambos.");
+      const controller = new AbortController();
+      const stop = () => { console.error("Terminando las llamadas en curso y guardando progreso. Espera al resumen."); controller.abort(); };
+      process.once("SIGINT", stop);
+      try {
+        result = await extractPending(store, settings, {
+          ...(flags.limit !== undefined ? { limit: Number(flags.limit) } : {}),
+          ...(flags.concurrency !== undefined ? { concurrency: Number(flags.concurrency) } : {}),
+          all: Boolean(flags.all), signal: controller.signal,
+          onProgress: p => console.error("Progreso: " + p.extracted + " extraidos, " + p.cached + " recuperados, " + p.errors + " errores; " + p.apiStarted + " documentos enviados a API."),
+        });
+      } finally { process.removeListener("SIGINT", stop); }
+    }
+    if (command === "classify-customers") {
+      await organize(store, settings);
+      result = await classifyCustomerFolders(store, settings);
+    }
+    if (command === "enrich-customers") {
+      await organize(store, settings);
+      result = await importCommunication(store, flags.input, [settings.user]);
+    }
+    if (command === "import-products") result = await importProductCatalog(store, flags.input);
     if (command === "organize") result = { documents: (await organize(store, settings)).length };
     if (command === "report") result = await writeReport(store, buildReport(await organize(store, settings),
       { basis: flags.basis || settings.basis, from: flags.from || null, to: flags.to || null }));
+    if (command === "retry-pdf") result = await retryPdf(store, flags.id, flags.reason);
     if (command === "status") {
       const counts = {};
       for (const doc of Object.values(store.state.documents)) counts[doc.status] = (counts[doc.status] || 0) + 1;
-      result = { dataDir: store.root, documents: Object.keys(store.state.documents).length, counts,
+      result = { blockedPdfs: Object.values(store.state.documents).filter(d => d.extractionBlock).map(d => ({ id: d.id, pdf: within(store.root, d.pdf), ...d.extractionBlock })), dataDir: store.root, documents: Object.keys(store.state.documents).length, counts,
         pendingReview: Object.values(store.state.documents).filter(d => d.status === "needs_review").map(d => ({ id: d.id, reasons: d.reviewReasons })),
-        extractionErrors: Object.values(store.state.documents).filter(d => d.lastError).map(d => ({ id: d.id, ...d.lastError })) };
+        extractionErrors: Object.values(store.state.documents).filter(d => d.lastError && !d.extractionBlock).map(d => ({ id: d.id, ...d.lastError })) };
     }
     if (command === "import") {
       if (typeof flags.input !== "string") throw fail("Falta --input=CARPETA.");

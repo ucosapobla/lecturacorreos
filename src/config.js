@@ -39,6 +39,7 @@ export function loadSettings(source) {
     businessTaxIds: list("BUSINESS_TAX_IDS"),
     apiKey: env.OPENAI_API_KEY || "", model: env.OPENAI_MODEL || "gpt-4.1-mini",
     maxOutputTokens: integer("OPENAI_MAX_OUTPUT_TOKENS", 12000, 1024, 32000),
+    extractionConcurrency: integer("EXTRACTION_CONCURRENCY", 2, 1, 5),
     maxApiDocuments: integer("MAX_API_DOCUMENTS_PER_RUN", 20, 1, 1000), minConfidence: confidence, basis,
   };
 }

@@ -52,6 +52,7 @@ export async function openStore(root) {
       root, state: await readJson(within(root, "state.json"), emptyState()),
       customers: await readJson(within(root, "config", "customers.json"), { customers: [] }),
       products: await readJson(within(root, "config", "products.json"), { products: [] }),
+      orderRules: await readJson(within(root, "config", "order-rules.json"), { rules: [] }),
       async save() { await atomicJson(within(root, "state.json"), this.state); },
       async close() { try { await lock.close(); } finally { await fs.unlink(lockPath); } },
     };
@@ -62,6 +63,7 @@ export async function openStore(root) {
 }
 export async function initConfig(root) {
   for (const [name, data] of [
+    ["order-rules", { rules: [] }],
     ["customers", { customers: [], example: { id: "cliente-001", name: "Nombre del cliente", tax_ids: ["CIF_CLIENTE"], emails: ["pedidos@cliente.es"], aliases: [], sector: "restauracion" }, sectors: ["hosteleria", "restauracion", "supermercados", "otros", "sin_clasificar"] }],
     ["products", { products: [], example: { id: "producto-001", name: "Nombre de producto", codes: ["CODIGO"], aliases: ["descripcion exacta"], base_unit: "kg", conversions: { kg: 1, "caja 5 kg": 5 } } }],
   ]) {

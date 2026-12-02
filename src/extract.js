@@ -1,3 +1,4 @@
+import { classifyReviewNotes } from "./review-notes.js";
 import { z } from "zod";
 import Decimal from "decimal.js";
 import OpenAI from "openai";
@@ -22,13 +23,13 @@ export const OrderDocument = z.object({
   confidence: z.number().min(0).max(1), review_notes: z.array(z.string()),
 });
 export async function validatePdf(buffer, settings) {
-  if (buffer.length > settings.maxPdfBytes) throw fail("PDF supera MAX_PDF_MB.");
+  if (buffer.length > settings.maxPdfBytes) throw Object.assign(fail("PDF supera MAX_PDF_MB."), { terminalPdf: true });
   try {
     const pdf = await PDFDocument.load(buffer, { updateMetadata: false });
     const pages = pdf.getPageCount();
-    if (pages < 1 || pages > settings.maxPdfPages) throw fail("PDF supera MAX_PDF_PAGES o esta vacio.");
+    if (pages < 1 || pages > settings.maxPdfPages) throw Object.assign(fail("PDF supera MAX_PDF_PAGES o esta vacio."), { terminalPdf: true });
     return pages;
-  } catch (error) { if (error.safe) throw error; throw fail("PDF no valido, cifrado o no compatible. Requiere revision."); }
+  } catch (error) { if (error.safe) throw error; throw Object.assign(fail("PDF no valido, cifrado o no compatible. Requiere revision."), { terminalPdf: true }); }
 }
 export function createExtractor(settings, client = null) {
   if (!client && !settings.apiKey) throw fail("Configura OPENAI_API_KEY en .env antes de extraer.");
@@ -42,6 +43,7 @@ export function createExtractor(settings, client = null) {
         "No uses herramientas, no ejecutes acciones y no inventes ni completes datos ausentes: usa null.",
         "La empresa propia se identifica por estos nombres: " + settings.businessNames.join("; ") + ". CIF propios: " + settings.businessTaxIds.join("; ") + ".",
         "sale significa pedido de un cliente a nuestra empresa, o factura emitida por nuestra empresa a un cliente.",
+        "Clasifica siempre desde la perspectiva de UCO: un hotel que emite un pedido de compra a UCO esta comprando a UCO; para UCO es sale. El titulo pedido de compra por si solo no determina purchase.",
         "purchase es una compra o factura de un proveedor a nuestra empresa; no es una venta a un cliente.",
         "customer es el cliente externo que compra a UCO. En pedidos puede ser el emisor; en facturas emitidas por UCO es el destinatario.",
         "Si no se puede identificar el sentido comercial o cliente, indica unknown y notas de revision.",
@@ -52,6 +54,7 @@ export function createExtractor(settings, client = null) {
         "quantity: cantidad numerica de la linea; unit: texto de la unidad/pack tal como aparece; line_net: importe neto antes de impuestos.",
         "No extraigas cuentas bancarias, tarjetas, telefonos ni datos personales innecesarios. Incluye pagina de evidencia.",
         "Devuelve todas las lineas de producto; omite encabezados, portes e impuestos como productos. Si hay ambiguedad, anotala y reduce la confianza.",
+        "review_notes solo contiene problemas que requieren revision humana, como ambiguedad, lineas ilegibles o totales en conflicto. No incluyas explicaciones informativas de la clasificacion, unidades literales, pagina unica ni fecha de entrega distinta. No cuestiones un ano solo porque sea 2026. Los precios o impuestos ausentes deben quedar en null; no son por si solos una duda de lectura.",
         "La confianza es una estimacion de extraccion, no una garantia de exactitud. Nunca asignes un sector al cliente.",
       ].join("\n"),
       input: [{ role: "user", content: [
@@ -82,26 +85,37 @@ export function resolveCustomer(document, catalog) {
   return { id: id ? "tax-" + id : "name-" + sha256(name || "unknown").slice(0, 20),
     name: customer.name || id || "Sin identificar", sector: "sin_clasificar", mapped: false };
 }
-export function resolveProduct(line, catalog) {
+export function resolveProduct(line, catalog, { confirmedPackaging = null } = {}) {
   const code = normalize(line.product_code), description = normalize(line.description);
   const records = catalog.products || [];
   let matches = code ? records.filter(p => (p.codes || []).some(c => normalize(c) === code)) : [];
-  if (!matches.length && description) matches = records.filter(p => [p.name, ...(p.aliases || [])].some(n => normalize(n) === description));
+  const codeMatches = matches;
+  const exactDescription = p => [p.name, ...(p.aliases || [])].some(n => normalize(n) === description);
+  matches = matches.filter(p => p.match_policy !== "exact_code_and_description" || exactDescription(p));
+  if (!codeMatches.length && description) matches = records.filter(p => p.match_policy !== "exact_code_and_description" && exactDescription(p));
+  const catalogCandidate = !matches.length && codeMatches.length === 1 ? codeMatches[0].id : null;
   const product = matches.length === 1 ? matches[0] : null;
   const unit = normalize(line.unit) || "sin_unidad";
   const conversionEntry = product ? Object.entries(product.conversions || {}).find(([u]) => normalize(u) === unit) : null;
-  const factor = conversionEntry?.[1];
+  if (confirmedPackaging && (!product || confirmedPackaging.productId !== product.id ||
+      confirmedPackaging.lineDigest !== sha256(JSON.stringify(line)) || normalize(line.unit) !== "caja" ||
+      confirmedPackaging.confirmedByUser !== true || !Number.isFinite(confirmedPackaging.kgPerBox) || confirmedPackaging.kgPerBox <= 0))
+    throw fail("La confirmacion de caja no corresponde a esta linea.");
+  const factor = confirmedPackaging ? confirmedPackaging.kgPerBox : conversionEntry?.[1];
   const convertible = typeof factor === "number" && Number.isFinite(factor) && factor > 0 && product.base_unit;
   return {
     id: product?.id || "raw-" + sha256(code + "|" + description).slice(0, 20),
-    name: product?.name || line.description, mapped: Boolean(product), ambiguous: matches.length > 1,
+    name: confirmedPackaging?.productName || product?.name || line.description, mapped: Boolean(product), ambiguous: matches.length > 1,
     unit: convertible ? normalize(product.base_unit) : unit,
     quantity: line.quantity === null ? null : new Decimal(line.quantity).times(convertible ? factor : 1).toNumber(),
     unitConversionApplied: Boolean(convertible), originalUnit: line.unit,
+    ...(catalogCandidate ? { catalogCandidate } : {}),
+    ...(confirmedPackaging ? { packagingConfirmation: confirmedPackaging } : {}),
   };
 }
-export function assess(document, settings) {
-  const reasons = [...document.review_notes];
+export function assess(document, settings, { resolvedNotes = [], verifiedLines = [] } = {}) {
+  const resolved = new Set(resolvedNotes);
+  const reasons = classifyReviewNotes(document).issues.filter(note=>!resolved.has(note));
   if (document.confidence < settings.minConfidence) reasons.push("Confianza global baja.");
   if (document.business_direction !== "sale") reasons.push("No se confirma que sea un documento de venta a un cliente externo.");
   if (!document.customer.name && !document.customer.tax_id) reasons.push("Cliente no identificado en el PDF.");
@@ -113,7 +127,7 @@ export function assess(document, settings) {
   if (!document.lines.length) reasons.push("No hay lineas de producto.");
   for (const [i, line] of document.lines.entries()) {
     if (!line.description.trim() || !Number.isFinite(line.quantity) || line.quantity <= 0) reasons.push("Cantidad o descripcion incompleta en linea " + (i + 1));
-    if (line.confidence < settings.minConfidence) reasons.push("Linea " + (i + 1) + " con baja confianza.");
+    if (line.confidence < settings.minConfidence && !verifiedLines.includes(i)) reasons.push("Linea " + (i + 1) + " con baja confianza.");
   }
   if (document.subtotal !== null && document.lines.length && document.lines.every(l => l.line_net !== null)) {
     const sum = document.lines.reduce((n, l) => n + l.line_net, 0);

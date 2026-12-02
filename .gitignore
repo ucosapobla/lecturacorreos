@@ -5,3 +5,13 @@ node_modules/
 data/
 data-demo/
 *.log
+
+.emv
+
+# Datos y credenciales locales
+reports/
+credentials/
+*.eml
+*.pdf
+*.pem
+*.key

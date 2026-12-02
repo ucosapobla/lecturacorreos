@@ -102,8 +102,9 @@ export function buildReport(documents, { basis = "order", from = null, to = null
 export async function writeReport(store, report) {
   report.pipeline_coverage = {
     downloaded_unique_pdfs: Object.keys(store.state.documents).length,
-    awaiting_extraction: Object.values(store.state.documents).filter(d => !d.extraction).length,
-    documents_with_extraction_errors: Object.values(store.state.documents).filter(d => d.lastError).length,
+    awaiting_extraction: Object.values(store.state.documents).filter(d => !d.extraction && !d.extractionBlock).length,
+    blocked_pdfs: Object.values(store.state.documents).filter(d => d.extractionBlock).length,
+    documents_with_extraction_errors: Object.values(store.state.documents).filter(d => d.lastError && !d.extractionBlock).length,
     oversized_messages: Object.values(store.state.messages).filter(m => m.status === "oversize").length,
     messages_with_attachment_errors: Object.values(store.state.messages).filter(m => m.status === "attachment_errors").length,
   };
